@@ -33,26 +33,37 @@
     <span class="size">{formatBytes(size)}</span>
   </div>
 
-  {#if tone === 'progress'}
-    <ProgressBar value={done} max={size} label={`${message} ${name}`} />
+  {#if tone === 'progress' || tone === 'success'}
+    <!-- The bar stays through "Delivered", so it visibly finishes filling. -->
+    <ProgressBar label={message} value={tone === 'success' ? 100 : percent} />
+    <!-- Only the message is announced, not every percent. -->
+    <span class="visually-hidden" role="status">{message}</span>
   {/if}
 
-  <div class="row status">
-    {#if tone === 'waiting'}<Spinner />{/if}
-    <span class="message">
-      <!-- Only the message is live; the percentage would be read out every 100ms. -->
-      <span role="status">{message}</span>{#if tone === 'progress'}<span class="percent" aria-hidden="true"
-          >{' · '}{percent}%</span
-        >{/if}
-    </span>
-    {#if ondismiss && (tone === 'success' || tone === 'error')}
-      <button class="dismiss" type="button" onclick={ondismiss}>Dismiss</button>
-    {/if}
-  </div>
+  {#if tone === 'waiting' || tone === 'error'}
+    <div class="row status">
+      {#if tone === 'waiting'}<Spinner />{/if}
+      <span class="message" role="status">{message}</span>
+    </div>
+  {/if}
+
+  {#if ondismiss && (tone === 'success' || tone === 'error')}
+    <button class="dismiss" type="button" onclick={ondismiss}>Dismiss</button>
+  {/if}
 </div>
 
 <style>
   .transfer {
+    /* Project colours for the designs.here progress bar. */
+    --dh-accent: var(--accent);
+    --dh-on-accent: var(--accent-text);
+    --dh-fg: var(--text);
+    --dh-bg: var(--bg);
+    --dh-muted: var(--muted);
+    --dh-faint: var(--border);
+    --dh-well: var(--border);
+    --dh-raised: var(--surface);
+    --dh-edge: var(--border);
     display: grid;
     gap: 0.5rem;
     padding: 0.9rem 1rem;
@@ -74,6 +85,14 @@
       }
     }
   }
+  .transfer[data-tone='success'] {
+    --dh-accent: var(--success);
+    --dh-fg: var(--success);
+  }
+  /* Fill the card instead of the design's fixed 15em. */
+  .transfer :global(.dh-progress) {
+    width: 100%;
+  }
   .row {
     display: flex;
     align-items: baseline;
@@ -84,8 +103,7 @@
     flex: 1;
     min-width: 0;
   }
-  .size,
-  .percent {
+  .size {
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
@@ -102,13 +120,11 @@
   .message {
     flex: 1;
   }
-  [data-tone='success'] .message {
-    color: var(--success);
-  }
   [data-tone='error'] .message {
     color: var(--danger);
   }
   .dismiss {
+    justify-self: end;
     appearance: none;
     border: 0;
     background: none;

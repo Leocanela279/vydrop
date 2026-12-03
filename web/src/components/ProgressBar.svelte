@@ -1,33 +1,42 @@
 <script lang="ts">
-  let { value, max, label }: { value: number; max: number; label: string } = $props();
+  // "Progress bar" from designs.here, ported from React. Class names and CSS
+  // are kept as given; colours come from --dh-* variables set by the parent.
+  import './progress-bar.css';
 
-  const fraction = $derived(max > 0 ? Math.min(1, value / max) : 1);
+  let { label, value }: { label: string; value: number } = $props();
+
+  const percent = $derived(Math.max(0, Math.min(100, Math.round(value))));
 </script>
 
-<div
-  class="track"
-  role="progressbar"
-  aria-label={label}
-  aria-valuemin={0}
-  aria-valuemax={100}
-  aria-valuenow={Math.round(fraction * 100)}
->
-  <!-- transform, not width: no layout work on every update -->
-  <div class="fill" style:transform="scaleX({fraction})"></div>
+<div class="dh-progress">
+  <div class="dh-progress-head">
+    <!-- Keyed so a new label ("Sending" → "Delivered") fades in instead of snapping. -->
+    {#key label}<span class="label">{label}</span>{/key}
+    <span>{percent}%</span>
+  </div>
+  <div
+    class="dh-progress-track"
+    role="progressbar"
+    aria-label={label}
+    aria-valuemin={0}
+    aria-valuemax={100}
+    aria-valuenow={percent}
+  >
+    <!-- style: sets the width through CSSOM, which the page's CSP allows. -->
+    <i style:width="{percent}%"></i>
+  </div>
 </div>
 
 <style>
-  .track {
-    height: 6px;
-    border-radius: 999px;
-    background: var(--border);
-    overflow: hidden;
+  .label {
+    transition:
+      opacity 200ms var(--ease-out),
+      filter 200ms var(--ease-out);
   }
-  .fill {
-    height: 100%;
-    background: var(--accent);
-    transform-origin: left center;
-    /* Updates arrive every ~100ms: linear glides between them. */
-    transition: transform 120ms linear;
+  @starting-style {
+    .label {
+      opacity: 0;
+      filter: blur(2px);
+    }
   }
 </style>
