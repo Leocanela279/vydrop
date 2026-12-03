@@ -8,6 +8,7 @@
   import ErrorScreen from './components/ErrorScreen.svelte';
   import ReceivedList from './components/ReceivedList.svelte';
   import DotField from './components/DotField.svelte';
+  import TransferIsland from './components/TransferIsland.svelte';
 
   const app = new Vydrop();
   onMount(() => {
@@ -16,6 +17,7 @@
 </script>
 
 <DotField active={app.transferActive} />
+<TransferIsland {app} />
 
 <main class="app">
   <header class="brand">
