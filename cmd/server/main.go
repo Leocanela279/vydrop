@@ -12,16 +12,27 @@ import (
 	"time"
 
 	"github.com/Leocanela279/vydrop/internal/signaling"
+	"github.com/Leocanela279/vydrop/internal/web"
 )
 
-const addr = ":8000" // configurable in milestone 5
+// Configurable in milestone 5.
+const addr = ":8000"
+
+var iceServers = []web.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	hub := signaling.NewHub(log)
 
+	pages, err := web.New(log, iceServers)
+	if err != nil {
+		log.Error("load web client", "err", err)
+		os.Exit(1)
+	}
+
 	mux := http.NewServeMux()
+	pages.Register(mux)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "vydrop running")
 	})
