@@ -20,6 +20,7 @@ dev: web/node_modules
 	cd web && npm run dev
 
 test: web
+	cd web && npm test
 	go test -race ./...
 
 check: web/node_modules

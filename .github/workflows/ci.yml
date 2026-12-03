@@ -37,6 +37,10 @@ jobs:
         working-directory: web
         run: npm run check
 
+      - name: Unit-test frontend
+        working-directory: web
+        run: npm test
+
       # Must run before the Go steps: the server embeds web/dist.
       - name: Build frontend
         working-directory: web

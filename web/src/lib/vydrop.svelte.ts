@@ -4,6 +4,8 @@
 import { normalizeCode, type ClientConfig, type ErrorCode } from './protocol';
 import { PeerLink, describePath } from './rtc';
 import { Signaling, signalingURL } from './signaling';
+import { formatBytes } from './files';
+import { TransferSession, type IncomingTransfer, type OutgoingTransfer } from './transfer';
 
 export type Screen = 'loading' | 'home' | 'waiting' | 'connecting' | 'connected' | 'error';
 
@@ -16,13 +18,21 @@ const ERROR_MESSAGES: Record<ErrorCode | 'invalid_code', string> = {
   rate_limited: 'Too many requests. Wait a moment and try again.',
 };
 
-const WAITING = 'Waiting for the other device…';
+
+export interface ReceivedFile {
+  id: string;
+  name: string;
+  size: number;
+  file: File;
+  saved: boolean;
+}
 
 export class Vydrop {
   // --- reactive state read by components ---
   screen = $state<Screen>('loading');
   roomCode = $state<string | null>(null);
-  waitingStatus = $state(WAITING);
+  /** Why we're back to waiting, if the other device went away. */
+  waitingReason = $state<string | null>(null);
   homeError = $state<string | null>(null);
   errorMessage = $state('');
   connectionPath = $state('');
@@ -30,13 +40,33 @@ export class Vydrop {
   /** A create/join request is in flight: ignore repeat clicks. */
   pending = $state(false);
 
+  // --- file transfer ---
+  /** Largest file the connected peer accepts; null until its hello arrives. */
+  remoteMaxFileSize = $state<number | null>(null);
+  outgoing = $state<OutgoingTransfer | null>(null);
+  incoming = $state<IncomingTransfer | null>(null);
+  /** Kept across peers and rooms until saved or removed. */
+  received = $state<ReceivedFile[]>([]);
+  /** A one-line message about transfers, e.g. a local refusal. */
+  notice = $state<string | null>(null);
+  /** The local File behind `outgoing`, for its thumbnail. */
+  outgoingSource = $state.raw<File | null>(null);
+
   roomLink = $derived(this.roomCode ? `${location.origin}/r/${this.roomCode}` : '');
+  transferActive = $derived(
+    this.outgoing?.status === 'awaiting-accept' ||
+      this.outgoing?.status === 'sending' ||
+      this.incoming?.status === 'offered' ||
+      this.incoming?.status === 'receiving',
+  );
+  unsavedCount = $derived(this.received.filter((f) => !f.saved).length);
 
   // --- non-reactive internals ---
   #signaling = new Signaling();
   #iceServers: RTCIceServer[] = [];
   #link: PeerLink | null = null;
   #remoteId: string | null = null;
+  #transfers: TransferSession | null = null;
 
   async start(): Promise<void> {
     if (!('RTCPeerConnection' in window)) {
@@ -48,6 +78,11 @@ export class Vydrop {
     const match = location.pathname.match(/^\/r\/([^/]+)\/?$/);
     const linkCode = match ? normalizeCode(decodeURIComponent(match[1]!)) : null;
     if (match) history.replaceState(null, '', '/');
+
+    // Unsaved files live only in this tab: warn before it closes.
+    window.addEventListener('beforeunload', (event) => {
+      if (this.unsavedCount > 0 || this.transferActive) event.preventDefault();
+    });
 
     this.#bindSignaling();
     try {
@@ -97,6 +132,59 @@ export class Vydrop {
     location.href = '/';
   }
 
+  // --- file transfer actions ---
+
+  /** Sends one file to the connected peer. */
+  async sendFile(file: File): Promise<void> {
+    const transfers = this.#transfers;
+    if (!transfers || this.transferActive) return;
+    this.notice = null;
+    if (this.remoteMaxFileSize !== null && file.size > this.remoteMaxFileSize) {
+      this.notice = `“${file.name}” is ${formatBytes(file.size)}. The other device accepts files up to ${formatBytes(this.remoteMaxFileSize)}.`;
+      return;
+    }
+    this.outgoingSource = file;
+    await transfers.send(file);
+  }
+
+  /** The user's answer to the incoming offer. */
+  respondToOffer(accept: boolean): void {
+    if (this.incoming && this.#transfers) this.#transfers.respond(this.incoming.transferId, accept);
+  }
+
+  /** Clears a finished transfer from view (the session emits null). */
+  dismissOutgoing(): void {
+    if (this.#transfers) this.#transfers.dismissOutgoing();
+    else this.outgoing = null;
+  }
+
+  dismissIncoming(): void {
+    if (this.#transfers) this.#transfers.dismissIncoming();
+    else this.incoming = null;
+  }
+
+  /** Downloads a received file. Requires a user gesture (the Save click). */
+  saveFile(id: string): void {
+    const item = this.received.find((f) => f.id === id);
+    if (!item) return;
+    const url = URL.createObjectURL(item.file);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = item.name;
+    a.rel = 'noopener';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    // Revoking right away can cancel the download in some browsers.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    item.saved = true;
+  }
+
+  /** Forgets a received file, freeing its memory. */
+  removeFile(id: string): void {
+    this.received = this.received.filter((f) => f.id !== id);
+  }
+
   // --- signaling events ---
 
   #bindSignaling(): void {
@@ -105,7 +193,7 @@ export class Vydrop {
     s.on('room-created', ({ code }) => {
       this.pending = false;
       this.roomCode = code;
-      this.#waitForPeer(WAITING);
+      this.#waitForPeer(null);
     });
 
     s.on('room-joined', ({ code, peers }) => {
@@ -113,7 +201,7 @@ export class Vydrop {
       this.roomCode = code;
       const [first] = peers;
       if (!first) {
-        this.#waitForPeer(WAITING);
+        this.#waitForPeer(null);
         return;
       }
       // We joined second: the peer already here sends the offer, we answer.
@@ -124,7 +212,7 @@ export class Vydrop {
     s.on('peer-joined', ({ peerId }) => this.#startLink(peerId, true));
 
     s.on('peer-left', ({ peerId }) => {
-      if (peerId === this.#remoteId) this.#waitForPeer('The other device left. Waiting for someone to join…');
+      if (peerId === this.#remoteId) this.#waitForPeer('The other device left.');
     });
 
     s.on('signal', ({ from, data }) => {
@@ -165,6 +253,7 @@ export class Vydrop {
       sendSignal: (data) => this.#signaling.send('signal', { to: remoteId, data }),
       events: {
         open: async () => {
+          this.#startTransfers(link);
           this.connectionPath = '';
           this.screen = 'connected';
           try {
@@ -173,8 +262,11 @@ export class Vydrop {
             // Stats are informational only.
           }
         },
+        message: (data) => {
+          if (this.#link === link) this.#transfers?.handleMessage(data);
+        },
         close: () => {
-          if (this.#link === link) this.#waitForPeer('The other device disconnected. Waiting for someone to join…');
+          if (this.#link === link) this.#waitForPeer('The other device disconnected.');
         },
         failed: () => {
           if (this.#link !== link) return;
@@ -188,16 +280,47 @@ export class Vydrop {
     this.#link = link;
   }
 
-  #waitForPeer(status: string): void {
+  #waitForPeer(reason: string | null): void {
     this.#closeLink();
-    this.waitingStatus = status;
+    this.waitingReason = reason;
     this.screen = 'waiting';
   }
 
   #closeLink(): void {
+    if (this.#transfers?.dispose()) {
+      this.notice = 'The connection dropped before the transfer finished.';
+    }
+    this.#transfers = null;
+    this.remoteMaxFileSize = null;
+    this.outgoing = null;
+    this.incoming = null;
     this.#link?.close();
     this.#link = null;
     this.#remoteId = null;
+  }
+
+  #startTransfers(link: PeerLink): void {
+    const transfers = new TransferSession(link, {
+      events: {
+        remoteLimit: (max) => (this.remoteMaxFileSize = max),
+        outgoing: (t) => {
+          if (this.#transfers === transfers) this.outgoing = t;
+        },
+        incoming: (t) => {
+          if (this.#transfers === transfers) this.incoming = t;
+        },
+        fileReceived: (file, meta) => {
+          this.received = [
+            { id: meta.fileId, name: meta.name, size: meta.size, file, saved: false },
+            ...this.received,
+          ];
+        },
+        notice: (message) => (this.notice = message),
+      },
+    });
+    this.#transfers = transfers;
+    this.notice = null;
+    transfers.start();
   }
 
   #fail(message: string): void {
