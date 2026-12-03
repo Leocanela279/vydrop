@@ -110,38 +110,99 @@ the other always answers, both sides never send offers at the same moment
 
 | type          | direction  | payload                                                   |
 |---------------|------------|-----------------------------------------------------------|
+| `hello`       | both       | `{ maxFileSize }`, sent by each side as soon as the channel opens (see "Size limit") |
 | `offer`       | S → R      | `{ transferId, files: [{ fileId, name, size, mime }] }`   |
 | `accept`      | R → S      | `{ transferId }`                                          |
-| `reject`      | R → S      | `{ transferId }`                                          |
+| `reject`      | R → S      | `{ transferId, reason: "declined" \| "too_large" \| "busy" }` |
 | `file-start`  | S → R      | `{ transferId, fileId }`                                  |
 | `file-end`    | S → R      | `{ transferId, fileId }`                                  |
 | `complete`    | S → R      | `{ transferId }`                                          |
-| `cancel`      | either     | `{ transferId, reason }`                                  |
-| `busy`        | R → S      | `{ transferId }` (sent when a transfer is already running) |
+| `received`    | R → S      | `{ transferId }`, sent once every file is verified, so the sender can show "Delivered" |
+| `cancel`      | either     | `{ transferId, reason }` (milestone 4)                    |
 
-Flow: `offer` → `accept` → for each file: `file-start`, binary chunks, `file-end`
-→ `complete`.
+Flow: `hello` ⇄ `hello` → `offer` → `accept` → for each file: `file-start`,
+binary chunks, `file-end` → `complete` → `received`.
+
+- `files` is an array so that multiple files can be added later without changing
+  the protocol. In milestone 3 it always holds exactly one file.
+- If a transfer is already running in either direction, an incoming `offer` is
+  answered with `reject { reason: "busy" }`.
+- A binary message that arrives outside `file-start` … `file-end` breaks the
+  protocol. It is ignored and logged.
+
+### Size limit (hard, set by the receiver)
+The receiver is the device that holds the file in memory (see below), so the
+receiver sets the limit:
+
+| Receiver           | `maxFileSize` |
+|--------------------|---------------|
+| Phone / tablet     | 500 MiB       |
+| Desktop            | 2 GiB         |
+
+- The device type is detected from `navigator.userAgentData.mobile` where
+  available, otherwise from the user agent. iPadOS presents itself as a Mac, so
+  touch support is also checked.
+- **The sender** knows the receiver's limit from `hello`. It shows "Up to
+  500 MB" and refuses bigger files before sending an offer.
+- **The receiver** also checks every offer and answers `reject { reason:
+  "too_large" }`. A modified sender can't get past the limit.
+- This is temporary. Once received files are stored in the browser's private
+  storage (OPFS, see §9), the limit can be raised a lot or removed.
 
 ### Chunking and backpressure
 - Chunk size: **64 KiB**, read from the `File` with `file.slice()` so the whole
   file never has to sit in memory on the sender's side.
 - The sender stops when `channel.bufferedAmount > 4 MiB` and starts again on
   `bufferedamountlow`, with `bufferedAmountLowThreshold = 1 MiB`.
-- Progress and speed come from bytes acknowledged locally: bytes sent minus
-  `bufferedAmount` on the sender, bytes received on the receiver.
+- Progress comes from bytes acknowledged locally: bytes sent minus
+  `bufferedAmount` on the sender, bytes received on the receiver. The UI updates
+  it at most about 10 times per second.
 
 ### Integrity
 SCTP (reliable, ordered) running over DTLS already guarantees the bytes arrive
 complete, in order and unmodified. On `file-end`, the receiver checks that
-`receivedBytes === size` and reports an error if not. v1 has **no SHA-256
-check**: WebCrypto cannot hash a file in pieces, so the check would need the
-whole file in memory, and the transport already provides it.
+`receivedBytes === size`. If they differ, the file is thrown away and the
+transfer fails. v1 has **no SHA-256 check**: WebCrypto cannot hash a file in
+pieces, so the check would need the whole file in memory, and the transport
+already guarantees it.
 
-### Receiving and saving
-Chunks are collected into a `Blob`, then offered for download with an object
-URL. Browsers can move large Blobs to disk, but very large files (multiple GB)
-may hit memory limits on some browsers. Streaming straight to disk (File System
-Access API) is planned for v2.
+### Receiving: the sink
+Incoming bytes are written to a **`FileSink`**:
+
+```ts
+interface FileSink {
+  write(chunk: ArrayBuffer): void | Promise<void>;
+  finish(): Promise<File>;
+  abort(): void;
+}
+```
+
+This lets the storage backend be swapped later without touching the transfer
+code.
+- **v1: `MemorySink`.** It collects chunks, and every **16 MiB** merges them
+  into the growing `Blob` (`new Blob([blob, ...chunks])`). This keeps the
+  JavaScript memory small and lets browsers that support it (Chrome) move the
+  data to disk. It works in every browser and over plain http.
+- **Later: `OpfsSink`.** It writes to the browser's private storage (Origin
+  Private File System). It needs a secure context (https or localhost).
+
+### Saving
+- Received files appear in a **Received** list, each with a **Save** button.
+  Browsers block several automatic downloads in a row, and a click also counts
+  as the user gesture iOS needs.
+- The list stays when the peer leaves or the user leaves the room, so a file can
+  still be saved after the other device has gone. Closing the tab with unsaved
+  files shows a "leave page?" warning. Removing an item frees its memory.
+- **Security:**
+  - Received files are always stored as **`application/octet-stream`** and are
+    only ever downloaded. A link to a received file belongs to vydrop's own site,
+    so a received `.html` or `.svg` that the browser opened would run its
+    scripts as vydrop.
+  - The declared `mime` is only used as a label.
+  - **File names are cleaned:** only the last part of any path is kept, control
+    characters and `<>:"/\|?*` are removed, leading and trailing dots and
+    spaces are trimmed, names are capped at 200 characters (keeping the
+    extension), and an empty name becomes `file`.
 
 ## 5. Web client
 
@@ -250,9 +311,21 @@ Makefile                         web, build, dev, test, check
    integration tests (`httptest` + two WS clients).
 2. **Web client, connection:** create/join room and a working
    `RTCPeerConnection` and DataChannel ("connected" shows on both sides).
-3. **Single file transfer:** chunking, backpressure, progress, download.
-4. **Full v1 transfer:** multiple files, accept/reject, cancel, busy, speed/ETA,
-   error states.
+3. **Single file transfer:**
+   - Exchange size limits with `hello`.
+   - Send one file: offer, accept/reject, `busy`.
+   - Chunking with backpressure, and a progress bar.
+   - `MemorySink`, with a check of the byte count at the end.
+   - The Received list with Save buttons.
+   - File name cleanup, and the size limit.
+   - A peer that disconnects mid-transfer fails the transfer cleanly.
+4. **Full v1 transfer:**
+   - Multiple files per offer.
+   - Cancel.
+   - Speed and ETA.
+   - Image thumbnails.
+   - Keeping the screen awake during transfers (Wake Lock).
+   - Remaining error states.
 5. **Hardening:** rate limits, room expiry, config, graceful shutdown, README
    with deploy notes.
 
@@ -268,5 +341,7 @@ Makefile                         web, build, dev, test, check
   The signaling protocol should stay easy to extend with new message types, so
   that discovery can be added without breaking rooms.
 - TURN relay for peers behind strict NATs.
-- Resumable transfers, folders, streaming received files to disk.
+- `OpfsSink`: store received files in the browser's private storage to raise
+  or remove the size limit, plus an HTTPS setup for LAN development (mkcert).
+- Resumable transfers, folders, bundling several files into a zip.
 - Checking DTLS fingerprints to detect a man-in-the-middle server.
