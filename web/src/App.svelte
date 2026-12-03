@@ -6,6 +6,7 @@
   import Status from './components/Status.svelte';
   import Connected from './components/Connected.svelte';
   import ErrorScreen from './components/ErrorScreen.svelte';
+  import ReceivedList from './components/ReceivedList.svelte';
 
   const app = new Vydrop();
   onMount(() => {
@@ -31,5 +32,9 @@
     <Connected {app} />
   {:else}
     <ErrorScreen message={app.errorMessage} onrestart={() => app.restart()} />
+  {/if}
+
+  {#if app.received.length > 0}
+    <ReceivedList {app} />
   {/if}
 </main>

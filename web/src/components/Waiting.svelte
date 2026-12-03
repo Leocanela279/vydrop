@@ -44,6 +44,9 @@
     </button>
   </div>
   <p class="status"><Spinner /><span id="waiting-status">{app.waitingStatus}</span></p>
+  {#if app.notice}
+    <p id="transfer-notice" class="small" role="status">{app.notice}</p>
+  {/if}
   <button class="btn ghost" type="button" data-action="leave" onclick={() => app.leaveRoom()}>Leave room</button>
 </section>
 
