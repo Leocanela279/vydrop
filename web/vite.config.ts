@@ -17,5 +17,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // Never inline assets as data: URLs: the CSP allows fonts and scripts
+    // only from this origin, so an inlined font would be blocked.
+    assetsInlineLimit: 0,
   },
 });

@@ -11,7 +11,7 @@
   --warn: #b7791f;
   --dot-ink: #a8a49c; /* resting background dots */
   --radius: 12px;
-  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   /* Strong ease-out: instant response, soft landing. */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   color-scheme: light dark;
@@ -41,7 +41,7 @@ body {
   min-height: 100dvh;
   background: var(--bg);
   color: var(--text);
-  font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font: 15px/1.6 var(--mono);
   -webkit-font-smoothing: antialiased;
   /* We draw our own press feedback. */
   -webkit-tap-highlight-color: transparent;
@@ -69,6 +69,13 @@ noscript p { text-align: center; padding: 2rem; }
   inset: -2rem -5rem;
   z-index: -1;
   background: radial-gradient(closest-side, var(--bg) 75%, transparent);
+}
+/* Narrow screens: stop at the screen edge (the .app padding). Reaching past it
+   widens the page on phones, which then pans sideways. */
+@media (max-width: 34rem) {
+  .brand::before {
+    inset: -2rem -1.25rem;
+  }
 }
 .brand h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.02em; }
 .tagline { margin: 0.25rem 0 0; color: var(--muted); text-wrap: balance; }
