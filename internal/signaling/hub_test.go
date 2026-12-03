@@ -307,3 +307,29 @@ func TestShutdownClosesPeers(t *testing.T) {
 	hub.Shutdown()
 	a.expectClosed()
 }
+
+// Shutdown must not report the other peer as gone: paired browsers keep their
+// direct connection and only lose the server.
+func TestShutdownDoesNotSendPeerLeft(t *testing.T) {
+	srv, hub := newServer(t)
+	a := dial(t, srv)
+	b := dial(t, srv)
+	pair(t, a, b)
+
+	hub.Shutdown()
+	for _, c := range []*client{a, b} {
+		_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		for {
+			_, msg, err := c.conn.ReadMessage()
+			if err != nil {
+				if ne, ok := err.(interface{ Timeout() bool }); ok && ne.Timeout() {
+					t.Fatal("connection still open")
+				}
+				break
+			}
+			if strings.Contains(string(msg), protocol.TypePeerLeft) {
+				t.Fatalf("got %s during shutdown", msg)
+			}
+		}
+	}
+}

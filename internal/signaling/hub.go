@@ -198,6 +198,11 @@ func (h *Hub) leaveRoomLocked(p *Peer) {
 		h.log.Info("room closed", "room", room.Code)
 		return
 	}
+	if h.shutdown {
+		// The server is going away, not the other device: a "peer-left" here
+		// would make clients close DataChannels that still work without us.
+		return
+	}
 	for _, id := range room.Peers() {
 		if other := h.peers[id]; other != nil {
 			h.sendLocked(other, protocol.TypePeerLeft, protocol.PeerPayload{PeerID: p.id})
