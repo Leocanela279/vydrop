@@ -7,12 +7,15 @@
   import Connected from './components/Connected.svelte';
   import ErrorScreen from './components/ErrorScreen.svelte';
   import ReceivedList from './components/ReceivedList.svelte';
+  import DotField from './components/DotField.svelte';
 
   const app = new Vydrop();
   onMount(() => {
     app.start();
   });
 </script>
+
+<DotField active={app.transferActive} />
 
 <main class="app">
   <header class="brand">

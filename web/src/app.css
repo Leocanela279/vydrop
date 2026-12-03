@@ -8,6 +8,7 @@
   --accent-text: #ffffff;
   --success: #1f8a4c;
   --danger: #c0352b;
+  --dot-ink: #a8a49c; /* resting background dots */
   --radius: 12px;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   /* Strong ease-out: instant response, soft landing. */
@@ -26,6 +27,7 @@
     --accent-text: #0d0f1a;
     --success: #4cc283;
     --danger: #ff7a6e;
+    --dot-ink: #4a4844;
   }
 }
 
@@ -46,12 +48,26 @@ body {
 noscript p { text-align: center; padding: 2rem; }
 
 .app {
+  position: relative; /* above the dot field */
+  z-index: 1;
   max-width: 26rem;
   margin: 0 auto;
   padding: 12vh 1.25rem 2rem;
 }
 
-.brand { margin-bottom: 1.75rem; }
+.brand {
+  position: relative;
+  isolation: isolate;
+  margin-bottom: 1.75rem;
+}
+/* A soft clearing behind the title, so it reads cleanly over the dots. */
+.brand::before {
+  content: '';
+  position: absolute;
+  inset: -2rem -5rem;
+  z-index: -1;
+  background: radial-gradient(closest-side, var(--bg) 75%, transparent);
+}
 .brand h1 { margin: 0; font-size: 1.75rem; letter-spacing: -0.02em; }
 .tagline { margin: 0.25rem 0 0; color: var(--muted); text-wrap: balance; }
 
