@@ -7,6 +7,9 @@ import type { SignalData } from './protocol';
 
 export const CHANNEL_LABEL = 'vydrop';
 
+/** bufferedamountlow fires when the send buffer drains below this. */
+export const BUFFER_LOW = 1024 * 1024;
+
 export interface PeerLinkEvents {
   /** DataChannel is open: the peers are connected. */
   open?: () => void;
@@ -85,6 +88,37 @@ export class PeerLink {
     this.#channel.send(data as ArrayBuffer);
   }
 
+  /** Bytes queued in the DataChannel but not yet handed to the network. */
+  get bufferedAmount(): number {
+    return this.#channel?.bufferedAmount ?? 0;
+  }
+
+  /**
+   * Resolves once the send buffer drops to BUFFER_LOW. Rejects if the channel
+   * closes first, so a sender waiting here never hangs on a dead peer.
+   */
+  waitForDrain(): Promise<void> {
+    const channel = this.#channel;
+    if (!channel || channel.readyState !== 'open') return Promise.reject(new Error('DataChannel is not open'));
+    if (channel.bufferedAmount <= channel.bufferedAmountLowThreshold) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        channel.removeEventListener('bufferedamountlow', onLow);
+        channel.removeEventListener('close', onClose);
+      };
+      const onLow = () => {
+        cleanup();
+        resolve();
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error('DataChannel closed'));
+      };
+      channel.addEventListener('bufferedamountlow', onLow);
+      channel.addEventListener('close', onClose);
+    });
+  }
+
   /** The candidate types of the selected ICE pair, or null if none yet. */
   async connectionPath(): Promise<ConnectionPath | null> {
     const stats = await this.#pc.getStats();
@@ -158,6 +192,7 @@ export class PeerLink {
   #setupChannel(channel: RTCDataChannel): void {
     this.#channel = channel;
     channel.binaryType = 'arraybuffer';
+    channel.bufferedAmountLowThreshold = BUFFER_LOW;
     channel.addEventListener('open', () => this.#emit('open'));
     channel.addEventListener('close', () => this.#emit('close'));
     channel.addEventListener('message', ({ data }) => {
