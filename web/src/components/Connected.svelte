@@ -78,6 +78,7 @@
       <TransferStatus
         id="outgoing-transfer"
         name={app.outgoing.file.name}
+        file={app.outgoingSource?.name === app.outgoing.file.name ? app.outgoingSource : null}
         size={app.outgoing.file.size}
         done={app.outgoing.sent}
         tone={view.tone}

@@ -203,6 +203,13 @@ code.
     characters and `<>:"/\|?*` are removed, leading and trailing dots and
     spaces are trimmed, names are capped at 200 characters (keeping the
     extension), and an empty name becomes `file`.
+- **Thumbnails** (moved up from milestone 4): files are shown as tiles. A tile
+  for an image (by extension, at most 25 MiB) shows a preview: the sender's
+  local file, or a received file once it is complete. Anything else shows its
+  extension. Previews are only ever `<img>` on a `blob:` URL. Images can't run
+  scripts, the CSP already allows `img-src blob:`, and `<img>` decodes by
+  content, so received files stay `application/octet-stream`. An image that
+  fails to decode falls back to the extension badge.
 
 ## 5. Web client
 
@@ -323,7 +330,6 @@ Makefile                         web, build, dev, test, check
    - Multiple files per offer.
    - Cancel.
    - Speed and ETA.
-   - Image thumbnails.
    - Keeping the screen awake during transfers (Wake Lock).
    - Remaining error states.
 5. **Hardening:** rate limits, room expiry, config, graceful shutdown, README

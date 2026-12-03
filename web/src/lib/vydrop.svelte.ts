@@ -49,6 +49,8 @@ export class Vydrop {
   received = $state<ReceivedFile[]>([]);
   /** A one-line message about transfers, e.g. a local refusal. */
   notice = $state<string | null>(null);
+  /** The local File behind `outgoing`, for its thumbnail. */
+  outgoingSource = $state.raw<File | null>(null);
 
   roomLink = $derived(this.roomCode ? `${location.origin}/r/${this.roomCode}` : '');
   transferActive = $derived(
@@ -141,6 +143,7 @@ export class Vydrop {
       this.notice = `“${file.name}” is ${formatBytes(file.size)}. The other device accepts files up to ${formatBytes(this.remoteMaxFileSize)}.`;
       return;
     }
+    this.outgoingSource = file;
     await transfers.send(file);
   }
 

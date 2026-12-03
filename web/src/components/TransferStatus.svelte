@@ -1,6 +1,7 @@
 <script lang="ts">
   import { formatBytes } from '../lib/files';
   import FileName from './FileName.svelte';
+  import FileTile from './FileTile.svelte';
   import ProgressBar from './ProgressBar.svelte';
   import Spinner from './Spinner.svelte';
 
@@ -14,9 +15,11 @@
     tone,
     message,
     ondismiss,
+    file = null,
   }: {
     id: string;
     name: string;
+    file?: File | null;
     size: number;
     done: number;
     tone: Tone;
@@ -28,6 +31,8 @@
 </script>
 
 <div {id} class="transfer" data-tone={tone}>
+  <FileTile {name} {file} />
+  <div class="body">
   <div class="row">
     <span class="name"><FileName {name} /></span>
     <span class="size">{formatBytes(size)}</span>
@@ -50,6 +55,7 @@
   {#if ondismiss && (tone === 'success' || tone === 'error')}
     <button class="dismiss" type="button" onclick={ondismiss}>Dismiss</button>
   {/if}
+  </div>
 </div>
 
 <style>
@@ -65,7 +71,9 @@
     --dh-raised: var(--surface);
     --dh-edge: var(--border);
     display: grid;
-    gap: 0.5rem;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 0.85rem;
     padding: 0.9rem 1rem;
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -92,6 +100,11 @@
   /* Fill the card instead of the design's fixed 15em. */
   .transfer :global(.dh-progress) {
     width: 100%;
+  }
+  .body {
+    display: grid;
+    gap: 0.5rem;
+    min-width: 0;
   }
   .row {
     display: flex;

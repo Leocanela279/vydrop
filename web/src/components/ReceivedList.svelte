@@ -2,6 +2,7 @@
   import type { Vydrop } from '../lib/vydrop.svelte';
   import { formatBytes } from '../lib/files';
   import FileName from './FileName.svelte';
+  import FileTile from './FileTile.svelte';
 
   let { app }: { app: Vydrop } = $props();
 
@@ -20,6 +21,7 @@
   <ul class="list">
     {#each app.received as item (item.id)}
       <li class="item" use:reveal>
+        <FileTile name={item.name} file={item.file} />
         <div class="meta">
           <FileName name={item.name} />
           <span class="size">{formatBytes(item.size)}{#if item.saved} · Saved{/if}</span>
@@ -72,7 +74,7 @@
   .item {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.75rem;
     min-width: 0;
     transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
   }
