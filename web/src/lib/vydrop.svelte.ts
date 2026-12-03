@@ -18,7 +18,6 @@ const ERROR_MESSAGES: Record<ErrorCode | 'invalid_code', string> = {
   rate_limited: 'Too many requests. Wait a moment and try again.',
 };
 
-const WAITING = 'Waiting for the other device…';
 
 export interface ReceivedFile {
   id: string;
@@ -32,7 +31,8 @@ export class Vydrop {
   // --- reactive state read by components ---
   screen = $state<Screen>('loading');
   roomCode = $state<string | null>(null);
-  waitingStatus = $state(WAITING);
+  /** Why we're back to waiting, if the other device went away. */
+  waitingReason = $state<string | null>(null);
   homeError = $state<string | null>(null);
   errorMessage = $state('');
   connectionPath = $state('');
@@ -190,7 +190,7 @@ export class Vydrop {
     s.on('room-created', ({ code }) => {
       this.pending = false;
       this.roomCode = code;
-      this.#waitForPeer(WAITING);
+      this.#waitForPeer(null);
     });
 
     s.on('room-joined', ({ code, peers }) => {
@@ -198,7 +198,7 @@ export class Vydrop {
       this.roomCode = code;
       const [first] = peers;
       if (!first) {
-        this.#waitForPeer(WAITING);
+        this.#waitForPeer(null);
         return;
       }
       // We joined second: the peer already here sends the offer, we answer.
@@ -209,7 +209,7 @@ export class Vydrop {
     s.on('peer-joined', ({ peerId }) => this.#startLink(peerId, true));
 
     s.on('peer-left', ({ peerId }) => {
-      if (peerId === this.#remoteId) this.#waitForPeer('The other device left. Waiting for someone to join…');
+      if (peerId === this.#remoteId) this.#waitForPeer('The other device left.');
     });
 
     s.on('signal', ({ from, data }) => {
@@ -263,7 +263,7 @@ export class Vydrop {
           if (this.#link === link) this.#transfers?.handleMessage(data);
         },
         close: () => {
-          if (this.#link === link) this.#waitForPeer('The other device disconnected. Waiting for someone to join…');
+          if (this.#link === link) this.#waitForPeer('The other device disconnected.');
         },
         failed: () => {
           if (this.#link !== link) return;
@@ -277,9 +277,9 @@ export class Vydrop {
     this.#link = link;
   }
 
-  #waitForPeer(status: string): void {
+  #waitForPeer(reason: string | null): void {
     this.#closeLink();
-    this.waitingStatus = status;
+    this.waitingReason = reason;
     this.screen = 'waiting';
   }
 

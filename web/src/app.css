@@ -8,6 +8,7 @@
   --accent-text: #ffffff;
   --success: #1f8a4c;
   --danger: #c0352b;
+  --warn: #b7791f;
   --dot-ink: #a8a49c; /* resting background dots */
   --radius: 12px;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -27,6 +28,7 @@
     --accent-text: #0d0f1a;
     --success: #4cc283;
     --danger: #ff7a6e;
+    --warn: #e5ad4f;
     --dot-ink: #4a4844;
   }
 }

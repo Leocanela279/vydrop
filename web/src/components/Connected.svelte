@@ -6,6 +6,7 @@
   import IncomingOffer from './IncomingOffer.svelte';
   import SendPanel from './SendPanel.svelte';
   import TransferStatus from './TransferStatus.svelte';
+  import StatusPill from './StatusPill.svelte';
 
   let { app }: { app: Vydrop } = $props();
 
@@ -46,8 +47,11 @@
 </script>
 
 <section id="screen-connected" class="card" tabindex="-1" use:focus>
-  <div>
-    <p class="connected"><span class="dot" aria-hidden="true"></span>Connected</p>
+  <div class="presence">
+    <div class="pills">
+      <StatusPill state="live" id="connected-pill">Connected</StatusPill>
+      {#if app.serverLost}<StatusPill state="off">Server offline</StatusPill>{/if}
+    </div>
     <p id="connection-path" class="muted small">{app.connectionPath}</p>
   </div>
 
@@ -99,22 +103,14 @@
 </section>
 
 <style>
-  .connected {
+  .presence {
+    display: grid;
+    gap: 0.4rem;
+  }
+  .pills {
     display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    margin: 0;
-    font-weight: 600;
-    font-size: 1.125rem;
-  }
-  .dot {
-    width: 0.6rem;
-    height: 0.6rem;
-    border-radius: 50%;
-    background: var(--success);
-  }
-  #connection-path {
-    margin-top: 0.125rem;
+    flex-wrap: wrap;
+    gap: 0.4rem;
   }
   #connection-path:empty {
     display: none;

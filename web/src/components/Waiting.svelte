@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Vydrop } from '../lib/vydrop.svelte';
-  import Spinner from './Spinner.svelte';
+  import StatusPill from './StatusPill.svelte';
   import { focus } from '../lib/focus';
 
   let { app }: { app: Vydrop } = $props();
@@ -43,7 +43,10 @@
       {#key copyLabel}<span class="copy-label">{copyLabel}</span>{/key}
     </button>
   </div>
-  <p class="status"><Spinner /><span id="waiting-status">{app.waitingStatus}</span></p>
+  <div id="waiting-status" class="presence" role="status">
+    <StatusPill state="wait">Waiting for the other device</StatusPill>
+    {#if app.waitingReason}<p class="muted small">{app.waitingReason}</p>{/if}
+  </div>
   {#if app.notice}
     <p id="transfer-notice" class="small" role="status">{app.notice}</p>
   {/if}
@@ -72,6 +75,11 @@
     flex: 1;
     font-size: 0.875rem;
     color: var(--muted);
+  }
+  .presence {
+    display: grid;
+    justify-items: start;
+    gap: 0.4rem;
   }
   /* Fixed width: the label changes, the layout doesn't. */
   .copy {
