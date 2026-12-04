@@ -4,7 +4,7 @@
   // completes, and goes away on its own a few seconds later.
   import { untrack } from 'svelte';
   import type { Vydrop } from '../lib/vydrop.svelte';
-  import type { IncomingTransfer, OutgoingTransfer } from '../lib/transfer';
+  import { incomingProgress, outgoingProgress, type IncomingTransfer, type OutgoingTransfer } from '../lib/transfer';
   import StatusIsland, { type IslandState } from './StatusIsland.svelte';
 
   let { app }: { app: Vydrop } = $props();
@@ -24,38 +24,79 @@
   const DONE_MS = 4000;
   const REST_MS = 5000;
 
+  function batchName(count: number, fallback: string): string {
+    return count > 1 ? `${count} files` : fallback;
+  }
+
   function fromIncoming(t: IncomingTransfer): Note {
-    const base = { key: `${t.transferId}:${t.status}`, name: t.file.name };
+    const progress = incomingProgress(t);
+    const many = t.files.length > 1;
+    const base = { key: `${t.transferId}:${t.status}`, name: progress.file.name };
+    const fraction = progress.overallSize > 0 ? progress.overallDone / progress.overallSize : 1;
     switch (t.status) {
       case 'offered':
-        return { ...base, state: 'rest', label: 'Incoming file', sticky: true, target: '#incoming-offer' };
+        return {
+          ...base,
+          name: batchName(t.files.length, progress.file.name),
+          state: 'rest',
+          label: many ? 'Incoming files' : 'Incoming file',
+          sticky: true,
+          target: '#incoming-offer',
+        };
       case 'receiving':
         return {
           ...base,
           state: 'busy',
-          label: 'Receiving',
-          progress: t.file.size > 0 ? t.received / t.file.size : 1,
+          label: many ? `Receiving ${progress.index + 1} of ${t.files.length}` : 'Receiving',
+          progress: fraction,
           sticky: true,
           target: '#incoming-transfer',
         };
       case 'done':
-        return { ...base, state: 'done', label: 'Received', sticky: false, target: '#received' };
+        return {
+          ...base,
+          name: batchName(t.files.length, progress.file.name),
+          state: 'done',
+          label: 'Received',
+          sticky: false,
+          target: '#received',
+        };
+      case 'cancelled':
+        return { ...base, state: 'rest', label: 'Cancelled', sticky: false, target: '#incoming-transfer' };
       case 'failed':
         return { ...base, state: 'rest', label: 'Not received', sticky: false, target: '#incoming-transfer' };
     }
   }
 
   function fromOutgoing(t: OutgoingTransfer): Note {
-    const base = { key: `${t.transferId}:${t.status}`, name: t.file.name, target: '#outgoing-transfer' };
+    const progress = outgoingProgress(t);
+    const many = t.files.length > 1;
+    const base = { key: `${t.transferId}:${t.status}`, name: progress.file.name, target: '#outgoing-transfer' };
+    const fraction = progress.overallSize > 0 ? progress.overallDone / progress.overallSize : 1;
     switch (t.status) {
       case 'awaiting-accept':
-        return { ...base, state: 'busy', label: 'Waiting to accept', progress: 0, sticky: true };
+        return {
+          ...base,
+          name: batchName(t.files.length, progress.file.name),
+          state: 'busy',
+          label: 'Waiting to accept',
+          progress: 0,
+          sticky: true,
+        };
       case 'sending':
-        return { ...base, state: 'busy', label: 'Sending', progress: t.file.size > 0 ? t.sent / t.file.size : 1, sticky: true };
+        return {
+          ...base,
+          state: 'busy',
+          label: many ? `Sending ${progress.index + 1} of ${t.files.length}` : 'Sending',
+          progress: fraction,
+          sticky: true,
+        };
       case 'delivered':
-        return { ...base, state: 'done', label: 'Sent', sticky: false };
+        return { ...base, name: batchName(t.files.length, progress.file.name), state: 'done', label: 'Sent', sticky: false };
       case 'declined':
         return { ...base, state: 'rest', label: 'Declined', sticky: false };
+      case 'cancelled':
+        return { ...base, state: 'rest', label: 'Cancelled', sticky: false };
       default:
         return { ...base, state: 'rest', label: 'Not sent', sticky: false };
     }
@@ -124,7 +165,7 @@
     document.querySelector(shown.target)?.scrollIntoView({ block: 'nearest', behavior: smooth ? 'smooth' : 'auto' });
     if (shown.target === '#received') {
       // A received file: put the keyboard on its Save button.
-      document.querySelector<HTMLElement>('#received li:last-child [data-action="save"]')?.focus({ preventScroll: true });
+      document.querySelector<HTMLElement>('#received li:first-child [data-action="save"]')?.focus({ preventScroll: true });
     }
     if (!shown.sticky) hide();
   }

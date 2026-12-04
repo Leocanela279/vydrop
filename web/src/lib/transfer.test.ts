@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BUFFER_HIGH,
   TransferSession,
+  connectionDroppedNotice,
   type IncomingTransfer,
   type OutgoingTransfer,
   type TransferChannel,
@@ -17,6 +19,7 @@ class FakeChannel implements TransferChannel {
   bufferedAmount = 0;
   /** Messages beyond this count are silently lost, like a link that went dead. */
   deliveryLimit = Infinity;
+  #drain: { resolve: () => void; reject: (err: Error) => void } | null = null;
 
   send(data: string | ArrayBuffer): void {
     if (this.closed) throw new Error('closed');
@@ -28,7 +31,20 @@ class FakeChannel implements TransferChannel {
     setTimeout(() => peer && !peer.closed && peer.onmessage(copy), 0);
   }
   waitForDrain(): Promise<void> {
-    return this.closed ? Promise.reject(new Error('closed')) : Promise.resolve();
+    if (this.closed) return Promise.reject(new Error('closed'));
+    if (this.bufferedAmount <= 1024 * 1024) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      this.#drain = {
+        resolve: () => {
+          this.#drain = null;
+          resolve();
+        },
+        reject: (err) => {
+          this.#drain = null;
+          reject(err);
+        },
+      };
+    });
   }
 }
 
@@ -196,13 +212,13 @@ describe('TransferSession', () => {
     expect(b.files[0]?.type).toBe(RECEIVED_MIME);
   });
 
-  it('rejects offers with several files (milestone 4) or bad metadata', async () => {
+  it('rejects offers with bad metadata or duplicate ids', async () => {
     const [a, b] = await connect();
-    const bad = [
+    const duplicate = [
       { fileId: 'x', name: 'a', size: 1, mime: '' },
-      { fileId: 'y', name: 'b', size: 1, mime: '' },
+      { fileId: 'x', name: 'b', size: 1, mime: '' },
     ];
-    for (const files of [bad, [], [{ fileId: 'z', name: 'n', size: -1, mime: '' }], 'nope']) {
+    for (const files of [duplicate, [], [{ fileId: 'z', name: 'n', size: -1, mime: '' }], 'nope']) {
       a.channel.send(JSON.stringify({ type: 'offer', transferId: 'bad', files }));
     }
     await vi.waitFor(() => expect(b.channel.sent.filter((m) => typeof m === 'string' && m.includes('"reject"'))).toHaveLength(4));
@@ -256,8 +272,8 @@ describe('TransferSession', () => {
 
     a.channel.closed = true;
     b.channel.closed = true;
-    expect(a.session.dispose()).toBe(true);
-    expect(b.session.dispose()).toBe(true);
+    expect(a.session.dispose().interrupted).toBe(true);
+    expect(b.session.dispose().interrupted).toBe(true);
     await sending; // must not hang
 
     expect(last(a.outgoing)?.status).toBe('failed');
@@ -301,4 +317,135 @@ describe('TransferSession', () => {
     expect(last(b.outgoing)?.status).toBe('delivered');
     expect(a.files[0]?.name).toBe('second');
   });
+
+  it('sends several files in one offer, in order', async () => {
+    const [a, b] = await connect();
+    const first = randomFile(1000, 'a.txt', 'text/plain');
+    const second = randomFile(70_000, 'b.bin');
+    const sending = a.session.send([first, second]);
+    const offer = await answer(b, true);
+    expect(offer.files.map((file) => file.name)).toEqual(['a.txt', 'b.bin']);
+    expect(offer.files[0]?.mime).toBe('text/plain');
+    await sending;
+
+    expect(last(a.outgoing)?.status).toBe('delivered');
+    expect(last(a.outgoing)?.filesDone).toBe(2);
+    expect(last(a.outgoing)?.sent).toBe(first.size + second.size);
+    expect(b.files.map((file) => file.name)).toEqual(['a.txt', 'b.bin']);
+    expect(new Uint8Array(await b.files[0]!.arrayBuffer())).toEqual(new Uint8Array(await first.arrayBuffer()));
+    expect(new Uint8Array(await b.files[1]!.arrayBuffer())).toEqual(new Uint8Array(await second.arrayBuffer()));
+    expect(a.session.busy || b.session.busy).toBe(false);
+  });
+
+  it('refuses a batch locally when any file is above the receiver limit', async () => {
+    const [a, b] = await connect(1 << 30, 500);
+    await a.session.send([randomFile(10, 'ok.txt'), randomFile(501, 'big.bin')]);
+    expect(last(a.outgoing)?.status).toBe('too_large');
+    expect(a.channel.sent.map((m) => (typeof m === 'string' ? JSON.parse(m).type : 'binary'))).toEqual(['hello']);
+    expect(b.incoming).toHaveLength(0);
+  });
+
+  it('receiver rejects a whole batch when one file is too large', async () => {
+    const [a, b] = await connect(1 << 30, 500);
+    a.channel.send(
+      JSON.stringify({
+        type: 'offer',
+        transferId: 't1',
+        files: [
+          { fileId: 'a', name: 'ok.txt', size: 10, mime: '' },
+          { fileId: 'b', name: 'huge.iso', size: 10_000, mime: '' },
+        ],
+      }),
+    );
+    await vi.waitFor(() => expect(a.channel.peer!.sent.length).toBeGreaterThan(1));
+    expect(JSON.parse(b.channel.sent.at(-1) as string)).toEqual({ type: 'reject', transferId: 't1', reason: 'too_large' });
+    expect(b.incoming).toHaveLength(0);
+    expect(b.notices[0]).toContain('huge.iso');
+    expect(b.notices[0]).toContain('2 files');
+  });
+
+  it('lets the sender cancel while waiting for an answer', async () => {
+    const [a, b] = await connect();
+    const sending = a.session.send(randomFile(10, 'note.txt'));
+    await vi.waitFor(() => expect(last(b.incoming)?.status).toBe('offered'));
+    a.session.cancel();
+    await sending;
+    expect(last(a.outgoing)?.status).toBe('cancelled');
+    expect(last(a.outgoing)?.cancelOrigin).toBe('local');
+    await vi.waitFor(() => expect(last(b.incoming)?.status).toBe('cancelled'));
+    expect(b.files).toHaveLength(0);
+    expect(JSON.parse(a.channel.sent.at(-1) as string)).toMatchObject({ type: 'cancel', reason: 'user' });
+    expect(a.session.busy || b.session.busy).toBe(false);
+  });
+
+  it('keeps finished files when the sender cancels the rest', async () => {
+    const [a, b] = await connect();
+    blockAfterFirstFile(a.channel);
+    const sending = a.session.send([randomFile(1000, 'one.bin'), randomFile(5_000_000, 'two.bin')]);
+    await answer(b, true);
+    await vi.waitFor(() => expect(b.files.map((file) => file.name)).toEqual(['one.bin']));
+    a.session.cancel();
+    await sending;
+
+    expect(last(a.outgoing)).toMatchObject({ status: 'cancelled', cancelOrigin: 'local', filesDone: 1 });
+    await vi.waitFor(() => expect(last(b.incoming)?.status).toBe('cancelled'));
+    expect(last(b.incoming)?.filesDone).toBe(1);
+    expect(b.files.map((file) => file.name)).toEqual(['one.bin']);
+
+    // The channel is still open: another transfer can run. The fake buffer
+    // does not drain on its own the way a real DataChannel would.
+    a.channel.bufferedAmount = 0;
+    const again = a.session.send(randomFile(40, 'three.bin'));
+    await answer(b, true);
+    await again;
+    expect(last(a.outgoing)?.status).toBe('delivered');
+    expect(b.files.map((file) => file.name)).toEqual(['one.bin', 'three.bin']);
+  });
+
+  it('lets the receiver cancel and stops the sender', async () => {
+    const [a, b] = await connect();
+    blockAfterFirstFile(a.channel);
+    const sending = a.session.send([randomFile(1000, 'one.bin'), randomFile(5_000_000, 'two.bin')]);
+    await answer(b, true);
+    await vi.waitFor(() => expect(b.files).toHaveLength(1));
+    b.session.cancel();
+    await sending;
+
+    expect(last(b.incoming)).toMatchObject({ status: 'cancelled', cancelOrigin: 'local', filesDone: 1 });
+    expect(last(a.outgoing)).toMatchObject({ status: 'cancelled', cancelOrigin: 'peer', filesDone: 1 });
+    expect(b.files).toHaveLength(1);
+    expect(b.channel.sent.some((m) => typeof m === 'string' && m.includes('"received"'))).toBe(false);
+  });
+
+  it('keeps finished files when the connection drops mid-batch', async () => {
+    const [a, b] = await connect();
+    blockAfterFirstFile(a.channel);
+    const sending = a.session.send([randomFile(1000, 'one.bin'), randomFile(5_000_000, 'two.bin')]);
+    await answer(b, true);
+    await vi.waitFor(() => expect(b.files).toHaveLength(1));
+
+    expect(a.session.dispose()).toEqual({
+      interrupted: true,
+      notice: connectionDroppedNotice('send', 2, 1),
+    });
+    expect(b.session.dispose()).toEqual({
+      interrupted: true,
+      notice: connectionDroppedNotice('receive', 2, 1),
+    });
+    await sending;
+    expect(last(a.outgoing)?.status).toBe('failed');
+    expect(last(b.incoming)?.status).toBe('failed');
+    expect(b.files.map((file) => file.name)).toEqual(['one.bin']);
+  });
 });
+
+/** Makes the sender block at the start of the second file. */
+function blockAfterFirstFile(channel: FakeChannel): void {
+  const send = channel.send.bind(channel);
+  channel.send = (data) => {
+    send(data);
+    if (typeof data === 'string' && (JSON.parse(data) as ControlMessage).type === 'file-end') {
+      channel.bufferedAmount = BUFFER_HIGH + 1;
+    }
+  };
+}

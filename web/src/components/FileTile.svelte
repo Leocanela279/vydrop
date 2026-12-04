@@ -7,7 +7,12 @@
   // Received files stay application/octet-stream; <img> decodes by content.
   import { MIB } from '../lib/files';
 
-  let { name, file = null, size = '2.75rem' }: { name: string; file?: File | null; size?: string } = $props();
+  let {
+    name,
+    file = null,
+    size = '2.75rem',
+    quiet = false,
+  }: { name: string; file?: File | null; size?: string; quiet?: boolean } = $props();
 
   // Don't decode huge files just for a 44px preview.
   const MAX_PREVIEW_BYTES = 25 * MIB;
@@ -34,7 +39,7 @@
   });
 </script>
 
-<span class="tile" style:--tile-size={size} aria-hidden="true">
+<span class="tile" class:quiet style:--tile-size={size} aria-hidden="true">
   {#if url && !broken}
     <img src={url} alt="" decoding="async" onerror={() => (broken = true)} />
   {:else}
@@ -74,5 +79,15 @@
   }
   .ext.long {
     font-size: 0.62rem;
+  }
+  /* In a list: no filled chip, just a hairline so the row stays typographic. */
+  .quiet {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--border);
+    border-radius: 8px;
+  }
+  .quiet .ext {
+    color: var(--muted);
+    font-weight: 600;
   }
 </style>

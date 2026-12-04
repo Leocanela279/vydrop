@@ -63,7 +63,7 @@ The server sets `from` on relayed messages. Clients never choose their own ID.
 | type          | payload                         | Notes                                 |
 |---------------|---------------------------------|---------------------------------------|
 | `create-room` | `{}`                            | Creates a room and joins it           |
-| `join-room`   | `{ "code": "K7M4QX" }`          |                                       |
+| `join-room`   | `{ "code": "K7M4QX", "peerId": "..." }` | `peerId` is optional. The server only honors an id it issued and is still holding after a dropped socket (a refresh). |
 | `signal`      | `{ "to": "<peerId>", "data": {...} }` | Opaque relay; `data` is `{kind:"offer"\|"answer", sdp}` or `{kind:"candidate", candidate}` |
 | `leave-room`  | `{}`                            | Closing the socket also counts as leaving |
 
@@ -75,6 +75,7 @@ The server sets `from` on relayed messages. Clients never choose their own ID.
 | `room-joined`  | `{ "code", "peerId", "peers": ["<peerId>"] }`        |
 | `peer-joined`  | `{ "peerId" }`                                       |
 | `peer-left`    | `{ "peerId" }`                                       |
+| `peer-reconnecting` | `{ "peerId" }`                                  | The peer's socket dropped, but the seat is held for 15 seconds |
 | `signal`       | `{ "from": "<peerId>", "data": {...} }`              |
 | `error`        | `{ "code": "room_not_found" \| "room_full" \| "bad_message" \| "not_in_room" \| "rate_limited", "message" }` |
 
@@ -94,6 +95,13 @@ the other always answers, both sides never send offers at the same moment
 - **Lifetime:** a room is deleted when its last peer leaves, or 10 minutes after
   it is created if nobody has joined. If one peer leaves, the other stays in the
   room and can wait for someone else to join.
+- **Refresh:** closing the socket without `leave-room` keeps that peer's seat
+  for 15 seconds. The other device is told `peer-reconnecting` and the WebRTC
+  connection still ends. The tab stores the room code and the server-issued
+  peer id in `sessionStorage` (not the URL for the id) and keeps `/r/{code}`,
+  so the reload sends `join-room` with that id and reclaims the seat. A new
+  DataChannel is negotiated. Leave room clears the saved seat immediately.
+  Files and an in-progress transfer do not survive the reload.
 - A peer is in at most one room. Sending `create-room` or `join-room` while
   already in a room leaves the old room first.
 
@@ -118,13 +126,14 @@ the other always answers, both sides never send offers at the same moment
 | `file-end`    | S → R      | `{ transferId, fileId }`                                  |
 | `complete`    | S → R      | `{ transferId }`                                          |
 | `received`    | R → S      | `{ transferId }`, sent once every file is verified, so the sender can show "Delivered" |
-| `cancel`      | either     | `{ transferId, reason }` (milestone 4)                    |
+| `cancel`      | either     | `{ transferId, reason: "user" }`. Stops the transfer and keeps the channel open. Files already verified stay saved; the current file is discarded. A dropped connection is not a cancel |
 
 Flow: `hello` ⇄ `hello` → `offer` → `accept` → for each file: `file-start`,
 binary chunks, `file-end` → `complete` → `received`.
 
-- `files` is an array so that multiple files can be added later without changing
-  the protocol. In milestone 3 it always holds exactly one file.
+- `files` lists every file in the transfer. The receiver accepts or rejects
+  the whole list. Files are then sent one after another. If the connection
+  drops mid-batch, files that already passed `file-end` stay saved.
 - If a transfer is already running in either direction, an incoming `offer` is
   answered with `reject { reason: "busy" }`.
 - A binary message that arrives outside `file-start` … `file-end` breaks the
@@ -225,7 +234,7 @@ code.
   | `lib/protocol.ts`            | Signaling message types (mirrors `internal/protocol`), room code rules |
   | `lib/signaling.ts`           | Typed WebSocket client                                           |
   | `lib/rtc.ts`                 | `PeerLink`: `RTCPeerConnection` + DataChannel, offer/answer, ICE  |
-  | `lib/transfer.ts`            | Transfer protocol (milestone 3)                                  |
+  | `lib/transfer.ts`            | Transfer protocol: one or many files, cancel, progress           |
   | `lib/vydrop.svelte.ts`       | App state (`$state`) and the room → connection flow. Components only read state and call methods |
   | `components/*.svelte`        | One component per screen: Home, Waiting, Status, Connected, ErrorScreen |
   | `app.css`                    | Design tokens (colors, `--ease-out`), shared classes             |
@@ -263,7 +272,13 @@ code.
 
 Errors shown to the user: room not found, room full, the peer left, the
 connection failed (STUN only: "Couldn't connect directly. One of you may be
-behind a strict firewall."), and transfer cancelled or rejected.
+behind a strict firewall."), and transfer cancelled or rejected. A batch that
+only partly lands says how many files arrived or were sent.
+
+Leaving the room during a transfer asks for confirmation, because leaving
+drops the connection. Cancel does not: it stops this transfer and keeps the
+connection. While a transfer is running the page requests a screen wake lock
+so the device doesn't sleep. If the browser refuses, the transfer still runs.
 
 ## 6. Server design (Go)
 

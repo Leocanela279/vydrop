@@ -9,21 +9,23 @@
 
   const ready = $derived(app.remoteMaxFileSize !== null);
   const disabled = $derived(!ready || app.transferActive);
-  const hint = $derived(
-    !ready ? 'Getting ready…' : `One file at a time, up to ${formatBytes(app.remoteMaxFileSize!)}`,
-  );
+  const hint = $derived(!ready ? 'Getting ready…' : `Up to ${formatBytes(app.remoteMaxFileSize!)} each`);
+
+  function hasDirectory(items?: DataTransferItemList): boolean {
+    if (!items) return false;
+    for (const item of items) {
+      if (item.webkitGetAsEntry?.()?.isDirectory) return true;
+    }
+    return false;
+  }
 
   function send(files: FileList | null | undefined, items?: DataTransferItemList) {
     if (disabled || !files || files.length === 0) return;
-    if (files.length > 1) {
-      app.notice = 'One file at a time for now.';
+    if (hasDirectory(items)) {
+      app.notice = "Folders can't be sent yet. Choose files only.";
       return;
     }
-    if (items?.[0]?.webkitGetAsEntry?.()?.isDirectory) {
-      app.notice = "Folders can't be sent yet. Choose a single file.";
-      return;
-    }
-    void app.sendFile(files[0]!);
+    void app.sendFiles([...files]);
   }
 
   function onChange() {
@@ -71,7 +73,7 @@
   ondragleave={onDragLeave}
   ondrop={onDrop}
 >
-  <input id="send-input" class="visually-hidden" type="file" {disabled} bind:this={input} onchange={onChange} />
+  <input id="send-input" class="visually-hidden" type="file" multiple {disabled} bind:this={input} onchange={onChange} />
   <span class="icon" aria-hidden="true">
     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M12 15V4" />
@@ -80,8 +82,8 @@
     </svg>
   </span>
   <!-- Looks like a button; the whole zone is the click target (it's a label). -->
-  <span class="choose">{dragDepth > 0 && !disabled ? 'Drop to send' : 'Choose a file'}</span>
-  <span class="or">or drop it here</span>
+  <span class="choose">{dragDepth > 0 && !disabled ? 'Drop to send' : 'Choose files'}</span>
+  <span class="or">or drop them here</span>
   <span class="hint">{hint}</span>
 </label>
 

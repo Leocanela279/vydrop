@@ -20,11 +20,12 @@ const (
 
 // Server → client message types.
 const (
-	TypeRoomCreated = "room-created"
-	TypeRoomJoined  = "room-joined"
-	TypePeerJoined  = "peer-joined"
-	TypePeerLeft    = "peer-left"
-	TypeError       = "error"
+	TypeRoomCreated      = "room-created"
+	TypeRoomJoined       = "room-joined"
+	TypePeerJoined       = "peer-joined"
+	TypePeerLeft         = "peer-left"
+	TypePeerReconnecting = "peer-reconnecting"
+	TypeError            = "error"
 )
 
 // Error codes sent in ErrorPayload.Code.
@@ -37,8 +38,11 @@ const (
 )
 
 // JoinRoomPayload is sent by a client to join an existing room.
+// PeerID, when set, asks to reclaim a seat that was just disconnected
+// (a page refresh). The server only honors an id it issued and is still holding.
 type JoinRoomPayload struct {
-	Code string `json:"code"`
+	Code   string `json:"code"`
+	PeerID string `json:"peerId,omitempty"`
 }
 
 // SignalPayload carries opaque WebRTC signaling data (SDP offer/answer or ICE

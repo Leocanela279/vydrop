@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatBytes } from '../lib/files';
+  import { RateTracker, rateLabel } from '../lib/rate';
   import FileName from './FileName.svelte';
   import FileTile from './FileTile.svelte';
   import ProgressBar from './ProgressBar.svelte';
@@ -15,7 +16,11 @@
     tone,
     message,
     ondismiss,
+    oncancel,
     file = null,
+    position = '',
+    overallDone,
+    overallSize,
   }: {
     id: string;
     name: string;
@@ -25,9 +30,33 @@
     tone: Tone;
     message: string;
     ondismiss?: () => void;
+    oncancel?: () => void;
+    /** "2 of 5" while a batch is moving. */
+    position?: string;
+    overallDone?: number;
+    overallSize?: number;
   } = $props();
 
   const percent = $derived(size > 0 ? Math.floor((done / size) * 100) : 100);
+  const wholeDone = $derived(overallDone ?? done);
+  const wholeSize = $derived(overallSize ?? size);
+
+  const tracker = new RateTracker();
+  let pace = $state('');
+
+  // Sample the batch, not the current file, so the rate doesn't reset each file.
+  $effect(() => {
+    const bytes = wholeDone;
+    const total = wholeSize;
+    if (tone !== 'progress') {
+      pace = '';
+      return;
+    }
+    const now = performance.now();
+    tracker.push(bytes, now);
+    const rate = tracker.bytesPerSecond(now);
+    pace = rate === null ? '' : rateLabel(rate, Math.max(0, total - bytes));
+  });
 </script>
 
 <div {id} class="transfer" data-tone={tone}>
@@ -35,14 +64,15 @@
   <div class="body">
   <div class="row">
     <span class="name"><FileName {name} /></span>
-    <span class="size">{formatBytes(size)}</span>
+    <span class="size">{#if position}<span class="position">{position}</span>{/if}{formatBytes(size)}</span>
   </div>
 
   {#if tone === 'progress' || tone === 'success'}
     <!-- The bar stays through "Delivered", so it visibly finishes filling. -->
     <ProgressBar label={message} value={tone === 'success' ? 100 : percent} />
+    {#if pace}<p class="pace">{pace}</p>{/if}
     <!-- Only the message is announced, not every percent. -->
-    <span class="visually-hidden" role="status">{message}</span>
+    <span class="visually-hidden" role="status">{message}{pace ? ` ${pace}` : ''}</span>
   {/if}
 
   {#if tone === 'waiting' || tone === 'error'}
@@ -52,6 +82,9 @@
     </div>
   {/if}
 
+  {#if oncancel}
+    <button class="btn cancel" type="button" data-action="cancel" onclick={oncancel}>Cancel</button>
+  {/if}
   {#if ondismiss && (tone === 'success' || tone === 'error')}
     <button class="dismiss" type="button" onclick={ondismiss}>Dismiss</button>
   {/if}
@@ -122,6 +155,20 @@
   }
   .size {
     flex: none;
+    font-size: 0.875rem;
+  }
+  .position {
+    margin-right: 0.6rem;
+  }
+  .pace {
+    margin: 0;
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .cancel {
+    justify-self: start;
+    padding: 0.4rem 0.8rem;
     font-size: 0.875rem;
   }
   .status {
