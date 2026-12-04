@@ -2,6 +2,7 @@
 // reactive fields and call the methods; they never touch signaling or WebRTC.
 
 import { normalizeCode, type ClientConfig, type ErrorCode } from './protocol';
+import { clearRoomSession, loadRoomSession, saveRoomSession } from './room-session';
 import { PeerLink, describePath } from './rtc';
 import { Signaling, signalingURL } from './signaling';
 import { formatBytes } from './files';
@@ -49,8 +50,8 @@ export class Vydrop {
   received = $state<ReceivedFile[]>([]);
   /** A one-line message about transfers, e.g. a local refusal. */
   notice = $state<string | null>(null);
-  /** The local File behind `outgoing`, for its thumbnail. */
-  outgoingSource = $state.raw<File | null>(null);
+  /** Local files behind `outgoing`, in offer order, for thumbnails. */
+  outgoingSources = $state.raw<readonly File[]>([]);
 
   roomLink = $derived(this.roomCode ? `${location.origin}/r/${this.roomCode}` : '');
   transferActive = $derived(
@@ -67,6 +68,8 @@ export class Vydrop {
   #link: PeerLink | null = null;
   #remoteId: string | null = null;
   #transfers: TransferSession | null = null;
+  /** Code of the join currently in flight, so a rejection does not wipe another room. */
+  #joining: string | null = null;
 
   async start(): Promise<void> {
     if (!('RTCPeerConnection' in window)) {
@@ -74,10 +77,12 @@ export class Vydrop {
       return;
     }
 
-    // A /r/{code} link joins that room right away.
+    // A /r/{code} link joins that room right away. A refresh of this tab
+    // rejoins the same seat when sessionStorage still has the server's peer id.
     const match = location.pathname.match(/^\/r\/([^/]+)\/?$/);
     const linkCode = match ? normalizeCode(decodeURIComponent(match[1]!)) : null;
-    if (match) history.replaceState(null, '', '/');
+    const saved = loadRoomSession();
+    if (linkCode && saved && saved.code !== linkCode) clearRoomSession();
 
     // Unsaved files live only in this tab: warn before it closes.
     window.addEventListener('beforeunload', (event) => {
@@ -97,7 +102,10 @@ export class Vydrop {
       this.homeError = ERROR_MESSAGES.invalid_code;
       this.screen = 'home';
     } else if (linkCode) {
-      this.joinRoom(linkCode);
+      this.joinRoom(linkCode, saved?.code === linkCode ? saved.peerId : undefined);
+    } else if (saved) {
+      this.#showRoom(saved.code);
+      this.joinRoom(saved.code, saved.peerId);
     } else {
       this.screen = 'home';
     }
@@ -109,7 +117,7 @@ export class Vydrop {
     this.pending = this.#signaling.send('create-room', {});
   }
 
-  joinRoom(input: string): void {
+  joinRoom(input: string, peerId?: string): void {
     if (this.pending) return;
     this.homeError = null;
     const code = normalizeCode(input);
@@ -118,12 +126,18 @@ export class Vydrop {
       this.screen = 'home';
       return;
     }
-    this.pending = this.#signaling.send('join-room', { code });
+    const saved = loadRoomSession();
+    const resume = peerId ?? (saved?.code === code ? saved.peerId : undefined);
+    this.#joining = code;
+    this.pending = this.#signaling.send('join-room', resume ? { code, peerId: resume } : { code });
   }
 
   leaveRoom(): void {
+    clearRoomSession();
+    this.#showRoom(null);
     this.#signaling.send('leave-room', {});
     this.#closeLink();
+    this.#awayPeer = null;
     this.roomCode = null;
     this.screen = 'home';
   }
@@ -134,17 +148,31 @@ export class Vydrop {
 
   // --- file transfer actions ---
 
-  /** Sends one file to the connected peer. */
-  async sendFile(file: File): Promise<void> {
+  /** Offers `files` to the connected peer. One file or several, as one transfer. */
+  async sendFiles(files: readonly File[]): Promise<void> {
     const transfers = this.#transfers;
-    if (!transfers || this.transferActive) return;
+    if (!transfers || this.transferActive || files.length === 0) return;
     this.notice = null;
-    if (this.remoteMaxFileSize !== null && file.size > this.remoteMaxFileSize) {
-      this.notice = `“${file.name}” is ${formatBytes(file.size)}. The other device accepts files up to ${formatBytes(this.remoteMaxFileSize)}.`;
+    const limit = this.remoteMaxFileSize;
+    if (limit === null) {
+      this.notice = 'The other device is not ready yet.';
       return;
     }
-    this.outgoingSource = file;
-    await transfers.send(file);
+    const tooBig = files.filter((file) => file.size > limit);
+    if (tooBig.length > 0) {
+      const shown = tooBig
+        .slice(0, 3)
+        .map((file) => `“${file.name}”`)
+        .join(', ');
+      const extra = tooBig.length > 3 ? ` and ${tooBig.length - 3} more` : '';
+      this.notice =
+        files.length === 1
+          ? `“${files[0]!.name}” is ${formatBytes(files[0]!.size)}. The other device accepts files up to ${formatBytes(limit)}.`
+          : `${shown}${extra} ${tooBig.length === 1 ? 'is' : 'are'} larger than ${formatBytes(limit)}, which is all the other device accepts. Nothing was sent.`;
+      return;
+    }
+    this.outgoingSources = files;
+    await transfers.send(files);
   }
 
   /** The user's answer to the incoming offer. */
@@ -152,8 +180,14 @@ export class Vydrop {
     if (this.incoming && this.#transfers) this.#transfers.respond(this.incoming.transferId, accept);
   }
 
+  /** Stops the in-progress transfer without leaving the room. */
+  cancelTransfer(): void {
+    this.#transfers?.cancel();
+  }
+
   /** Clears a finished transfer from view (the session emits null). */
   dismissOutgoing(): void {
+    this.outgoingSources = [];
     if (this.#transfers) this.#transfers.dismissOutgoing();
     else this.outgoing = null;
   }
@@ -190,13 +224,17 @@ export class Vydrop {
   #bindSignaling(): void {
     const s = this.#signaling;
 
-    s.on('room-created', ({ code }) => {
+    s.on('room-created', ({ code, peerId }) => {
+      saveRoomSession(code, peerId);
+      this.#showRoom(code);
       this.pending = false;
       this.roomCode = code;
       this.#waitForPeer(null);
     });
 
-    s.on('room-joined', ({ code, peers }) => {
+    s.on('room-joined', ({ code, peerId, peers }) => {
+      saveRoomSession(code, peerId);
+      this.#showRoom(code);
       this.pending = false;
       this.roomCode = code;
       const [first] = peers;
@@ -209,10 +247,20 @@ export class Vydrop {
     });
 
     // We were here first: we create the offer.
-    s.on('peer-joined', ({ peerId }) => this.#startLink(peerId, true));
+    s.on('peer-joined', ({ peerId }) => {
+      this.#awayPeer = null;
+      this.#startLink(peerId, true);
+    });
+
+    s.on('peer-reconnecting', ({ peerId }) => {
+      if (peerId === this.#remoteId || peerId === this.#awayPeer) this.#waitForPeer('Reconnecting…');
+    });
 
     s.on('peer-left', ({ peerId }) => {
-      if (peerId === this.#remoteId) this.#waitForPeer('The other device left.');
+      if (peerId === this.#remoteId || peerId === this.#awayPeer) {
+        this.#awayPeer = null;
+        this.#waitForPeer('The other device left.');
+      }
     });
 
     s.on('signal', ({ from, data }) => {
@@ -222,6 +270,9 @@ export class Vydrop {
     s.on('error', ({ code, message }) => {
       this.pending = false;
       if (code === 'room_not_found' || code === 'room_full') {
+        const saved = loadRoomSession();
+        if (!saved || saved.code === this.#joining) clearRoomSession();
+        this.#showRoom(null);
         this.homeError = ERROR_MESSAGES[code];
         this.screen = 'home';
         return;
@@ -266,10 +317,14 @@ export class Vydrop {
           if (this.#link === link) this.#transfers?.handleMessage(data);
         },
         close: () => {
-          if (this.#link === link) this.#waitForPeer('The other device disconnected.');
+          // A refresh closes the channel before the server's "reconnecting"
+          // message arrives. "Left" is reserved for an explicit peer-left.
+          if (this.#link === link) this.#waitForPeer('Reconnecting…');
         },
         failed: () => {
           if (this.#link !== link) return;
+          clearRoomSession();
+          this.#showRoom(null);
           this.#closeLink();
           this.#signaling.send('leave-room', {});
           this.roomCode = null;
@@ -280,23 +335,34 @@ export class Vydrop {
     this.#link = link;
   }
 
+  /** The peer we are waiting to hear "left" about, after their channel closed. */
+  #awayPeer: string | null = null;
+
   #waitForPeer(reason: string | null): void {
+    if (this.#remoteId) this.#awayPeer = this.#remoteId;
     this.#closeLink();
     this.waitingReason = reason;
     this.screen = 'waiting';
   }
 
+  /** Keeps /r/{code} in the address bar so a refresh still knows the room. Null clears it. */
+  #showRoom(code: string | null): void {
+    const path = code ? `/r/${code}` : '/';
+    if (location.pathname !== path) history.replaceState(null, '', path);
+  }
+
   #closeLink(): void {
-    if (this.#transfers?.dispose()) {
-      this.notice = 'The connection dropped before the transfer finished.';
-    }
+    const ended = this.#transfers?.dispose();
+    if (ended?.interrupted && ended.notice) this.notice = ended.notice;
     this.#transfers = null;
     this.remoteMaxFileSize = null;
     this.outgoing = null;
     this.incoming = null;
-    this.#link?.close();
+    this.outgoingSources = [];
+    const link = this.#link;
     this.#link = null;
     this.#remoteId = null;
+    link?.close();
   }
 
   #startTransfers(link: PeerLink): void {

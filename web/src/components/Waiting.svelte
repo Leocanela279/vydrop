@@ -44,8 +44,10 @@
     </button>
   </div>
   <div id="waiting-status" class="presence" role="status">
-    <StatusPill state="wait">Waiting for the other device</StatusPill>
-    {#if app.waitingReason}<p class="muted small">{app.waitingReason}</p>{/if}
+    <StatusPill state="wait">
+      {app.waitingReason === 'Reconnecting…' ? 'Reconnecting…' : 'Waiting for the other device'}
+    </StatusPill>
+    {#if app.waitingReason && app.waitingReason !== 'Reconnecting…'}<p class="muted small">{app.waitingReason}</p>{/if}
   </div>
   {#if app.notice}
     <p id="transfer-notice" class="small" role="status">{app.notice}</p>

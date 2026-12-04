@@ -18,6 +18,7 @@ export interface ServerMessages {
   'room-joined': { code: string; peerId: string; peers: string[] };
   'peer-joined': { peerId: string };
   'peer-left': { peerId: string };
+  'peer-reconnecting': { peerId: string };
   signal: { from: string; data: SignalData };
   error: { code: ErrorCode; message: string };
 }
@@ -25,7 +26,7 @@ export interface ServerMessages {
 /** Messages the client sends, keyed by type. */
 export interface ClientMessages {
   'create-room': Record<string, never>;
-  'join-room': { code: string };
+  'join-room': { code: string; peerId?: string };
   'leave-room': Record<string, never>;
   signal: { to: string; data: SignalData };
 }

@@ -216,22 +216,87 @@ func TestRoomNotFound(t *testing.T) {
 	}
 }
 
-func TestPeerLeftOnDisconnect(t *testing.T) {
-	srv, _ := newServer(t)
+func TestDisconnectHoldsSeat(t *testing.T) {
+	srv, hub := newServer(t)
 	a, b := dial(t, srv), dial(t, srv)
 	code, _, idB := pair(t, a, b)
 
 	b.conn.Close()
-	var left protocol.PeerPayload
-	a.expect(protocol.TypePeerLeft, &left)
-	if left.PeerID != idB {
-		t.Fatalf("peer-left = %q, want %q", left.PeerID, idB)
+	var gone protocol.PeerPayload
+	a.expect(protocol.TypePeerReconnecting, &gone)
+	if gone.PeerID != idB {
+		t.Fatalf("peer-reconnecting = %q, want %q", gone.PeerID, idB)
 	}
 
-	// The room stays open for a new peer.
+	// The seat is still taken, so a new device cannot slip in.
 	c := dial(t, srv)
 	c.send(protocol.TypeJoinRoom, protocol.JoinRoomPayload{Code: code})
+	c.expectError(protocol.ErrRoomFull)
+
+	hub.expireSeat(idB)
+	a.expect(protocol.TypePeerLeft, &gone)
+	if gone.PeerID != idB {
+		t.Fatalf("peer-left = %q, want %q", gone.PeerID, idB)
+	}
+
+	// After the grace period the room stays open for someone else.
+	c.send(protocol.TypeJoinRoom, protocol.JoinRoomPayload{Code: code})
 	c.expect(protocol.TypeRoomJoined, nil)
+}
+
+func TestRefreshReclaimsSeat(t *testing.T) {
+	srv, _ := newServer(t)
+	a, b := dial(t, srv), dial(t, srv)
+	code, idA, idB := pair(t, a, b)
+
+	b.conn.Close()
+	var gone protocol.PeerPayload
+	a.expect(protocol.TypePeerReconnecting, &gone)
+
+	// The refreshed page is a new socket that presents the old peer id.
+	b2 := dial(t, srv)
+	b2.send(protocol.TypeJoinRoom, protocol.JoinRoomPayload{Code: code, PeerID: idB})
+	var joined protocol.RoomJoinedPayload
+	b2.expect(protocol.TypeRoomJoined, &joined)
+	if joined.PeerID != idB || len(joined.Peers) != 1 || joined.Peers[0] != idA {
+		t.Fatalf("room-joined = %+v, want peer %s with [%s]", joined, idB, idA)
+	}
+	var back protocol.PeerPayload
+	a.expect(protocol.TypePeerJoined, &back)
+	if back.PeerID != idB {
+		t.Fatalf("peer-joined = %q, want %q", back.PeerID, idB)
+	}
+}
+
+func waitForSeat(t *testing.T, hub *Hub, id string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		hub.mu.Lock()
+		_, ok := hub.held[id]
+		hub.mu.Unlock()
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("seat %s was not held", id)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestStalePeerIDDoesNotReclaim(t *testing.T) {
+	srv, hub := newServer(t)
+	a := dial(t, srv)
+	created := a.createRoom()
+
+	a.conn.Close()
+	waitForSeat(t, hub, created.PeerID)
+	hub.expireSeat(created.PeerID)
+
+	b := dial(t, srv)
+	b.send(protocol.TypeJoinRoom, protocol.JoinRoomPayload{Code: created.Code, PeerID: created.PeerID})
+	b.expectError(protocol.ErrRoomNotFound)
 }
 
 func TestLeaveRoom(t *testing.T) {
